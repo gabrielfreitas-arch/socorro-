@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Árvore de Natal Interativa com Mãos</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #0d1117; /* Fundo escuro */
+            font-family: Arial, sans-serif;
+            color: #eee;
+        }
+
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #canvasArvore {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: transparent; /* Transparente para ver o fundo */
+            z-index: 1; /* Acima do vídeo */
+        }
+
+        .camera-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 240px; /* Tamanho da câmera */
+            height: 180px;
+            border: 3px solid #FFD700; /* Borda amarela */
+            border-radius: 8px;
+            overflow: hidden;
+            z-index: 10;
+        }
+
+        #webcam {
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* Garante que o vídeo preencha o container */
+            transform: scaleX(-1); /* Espelha o vídeo da câmera frontal */
+        }
+
+        /* Responsividade para celular */
+        @media (max-width: 768px) {
+            .camera-container {
+                width: 160px;
+                height: 120px;
+                bottom: 10px;
+                right: 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <canvas id="canvasArvore"></canvas>
+        
+        <div class="camera-container">
+            <video id="webcam" autoplay playsinline></video>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('canvasArvore');
+        const canvasCtx = canvasElement.getContext('2d');
+
+        // Ajusta o tamanho do canvas para preencher a tela
+        canvasElement.width = window.innerWidth;
+        canvasElement.height = window.innerHeight;
+
+        window.addEventListener('resize', () => {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+            gerarPosicoesArvore(); // Regenera a árvore se a tela mudar
+            posicionarFotos(); // Reposiciona as fotos
+        });
+
+        // --- Variáveis Globais ---
+        let handPos = { x: 0, y: 0, active: false };
+        let particulasArvore = [];
+        let fotos = [];
+        let imagensCarregadas = 0;
+        const totalImagens = 6;
+        const imgSources = [
+            '1.jpeg', '2.jpeg', '3.jpeg',
+            '4.jpeg', '5.jpeg', '6.jpeg'
+        ];
+
+        // --- Classes de Objetos ---
+
+        class Particula {
+            constructor(x, y) {
+                this.origemX = x; // Posição original na árvore
+                this.origemY = y;
+                this.x = x;       // Posição atual
+                this.y = y;
+                this.vx = 0;      // Velocidade
+                this.vy = 0;
+                this.raio = 3;
+                this.cor = `rgba(255, 215, 0, ${0.5 + Math.random() * 0.5})`; // Varia a opacidade para efeito de brilho
+            }
+
+            update() {
+                // Força de atração para a origem (elasticidade)
+                let dxOrigem = this.origemX - this.x;
+                let dyOrigem = this.origemY - this.y;
+                this.vx += dxOrigem * 0.005; // Pequena força para voltar
+                this.vy += dyOrigem * 0.005;
+
+                if (handPos.active) {
+                    // Força de repulsão da mão
+                    let dxMao = handPos.x - this.x;
+                    let dyMao = handPos.y - this.y;
+                    let distanciaMao = Math.sqrt(dxMao * dxMao + dyMao * dyMao);
+
+                    if (distanciaMao < 120) { // Raio de influência da mão
+                        let forcaRepulsao = (120 - distanciaMao) / 120; // Mais perto, mais força
+                        this.vx -= dxMao * forcaRepulsao * 0.15; // Ajuste a força aqui
+                        this.vy -= dyMao * forcaRepulsao * 0.15;
+                    }
+                }
+
+                // Aplica atrito
+                this.vx *= 0.95;
+                this.vy *= 0.95;
+
+                this.x += this.vx;
+                this.y += this.vy;
+            }
+
+            draw() {
+                canvasCtx.beginPath();
+                canvasCtx.arc(this.x, this.y, this.raio, 0, Math.PI * 2);
+                canvasCtx.fillStyle = this.cor;
+                canvasCtx.shadowBlur = 5; // Efeito de brilho
+                canvasCtx.shadowColor = this.cor;
+                canvasCtx.fill();
+                canvasCtx.shadowBlur = 0; // Resetar para não afetar outros desenhos
+            }
+        }
+
+        class Foto {
+            constructor(image, id) {
+                this.image = image;
+                this.id = id;
+                this.x = 0; // Será definido por posicionarFotos()
+                this.y = 0;
+                this.targetX = 0; // Posição alvo (para animação)
+                this.targetY = 0;
+                this.scale = 0.8; // Escala inicial
+                this.targetScale = 0.8;
+                this.rotation = Math.random() * Math.PI * 2; // Rotação inicial aleatória
+                this.targetRotation = this.rotation;
+                this.largura = 150; // Tamanho padrão da foto
+                this.altura = 150;
+                this.opacity = 0; // Inicialmente invisível
+                this.targetOpacity = 0;
+                this.visible = false; // Controla se a foto deve ser desenhada
+            }
+
+            update() {
+                // Interpolação para suavizar movimento, escala e rotação
+                this.x += (this.targetX - this.x) * 0.1;
+                this.y += (this.targetY - this.y) * 0.1;
+                this.scale += (this.targetScale - this.scale) * 0.1;
+                this.rotation += (this.targetRotation - this.rotation) * 0.1;
+                this.opacity += (this.targetOpacity - this.opacity) * 0.05;
+
+                // Lógica de interação com a mão
+                if (handPos.active && this.visible) {
+                    let dxMao = handPos.x - this.x;
+                    let dyMao = handPos.y - this.y;
+                    let distanciaMao = Math.sqrt(dxMao * dxMao + dyMao * dyMao);
+
+                    if (distanciaMao < (this.largura / 2) * this.scale + 30) { // Raio de "seleção"
+                        this.targetScale = 1.2; // Aumenta ao passar a mão
+                        this.targetRotation += 0.02; // Gira um pouco
+                    } else {
+                        this.targetScale = 0.8; // Volta ao normal
+                    }
+                }
+            }
+
+            draw() {
+                if (!this.visible || this.opacity <= 0.01) return;
+
+                canvasCtx.save();
+                canvasCtx.translate(this.x, this.y);
+                canvasCtx.rotate(this.rotation);
+                canvasCtx.globalAlpha = this.opacity;
+                canvasCtx.drawImage(this.image, 
+                                   -this.largura / 2 * this.scale, 
+                                   -this.altura / 2 * this.scale, 
+                                   this.largura * this.scale, 
+                                   this.altura * this.scale);
+                canvasCtx.restore();
+            }
+        }
+
+        // --- Funções de Inicialização e Lógica ---
+
+        function gerarPosicoesArvore() {
+            particulasArvore = [];
+            const centroX = canvasElement.width / 2;
+            const centroY = canvasElement.height / 2;
+            const raioBase = Math.min(centroX, centroY) * 0.4; // Ajuste o tamanho da árvore
+
+            // Desenha um formato básico de árvore (triângulo de pontos)
+            for (let i = 0; i < 300; i++) { // Mais partículas para uma árvore densa
+                const r = Math.random() * raioBase;
+                const angulo = Math.random() * Math.PI * 2;
+                const yOffset = (r / raioBase) * raioBase * 0.8; // Cria a forma de cone/triângulo
+                particulasArvore.push(new Particula(centroX + r * Math.cos(angulo) * (1 - yOffset/raioBase), centroY - yOffset + raioBase/2));
+            }
+        }
+
+        function posicionarFotos() {
+            const centroX = canvasElement.width / 2;
+            const centroY = canvasElement.height / 2;
+            const raioFotos = Math.min(centroX, centroY) * 0.6; // Raio onde as fotos aparecerão
+
+            fotos.forEach((foto, index) => {
+                const angulo = (Math.PI * 2 / fotos.length) * index;
+                foto.targetX = centroX + raioFotos * Math.cos(angulo);
+                foto.targetY = centroY + raioFotos * Math.sin(angulo);
+                foto.largura = 150; // Garante que o tamanho base seja consistente
+                foto.altura = 150;
+            });
+        }
+
+        function carregarImagens() {
+            imgSources.forEach((src, index) => {
+                const img = new Image();
+                img.src = src;
+                img.onload = () => {
+                    imagensCarregadas++;
+                    fotos.push(new Foto(img, index));
+                    if (imagensCarregadas === totalImagens) {
+                        // Todas as imagens carregadas, podemos posicionar e iniciar a animação
+                        posicionarFotos();
+                        animate();
+                    }
+                };
+                img.onerror = () => {
+                    console.error(`Erro ao carregar a imagem: ${src}`);
+                    // Continua mesmo com erro, mas a imagem não será exibida
+                    imagensCarregadas++;
+                    if (imagensCarregadas === totalImagens) {
+                        posicionarFotos();
+                        animate();
+                    }
+                };
+            });
+        }
+
+        // --- Lógica MediaPipe ---
+
+        function onResults(results) {
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height); // Limpa o canvas a cada frame
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0]; // Pega a primeira mão detectada
+                
+                // Ponto 8 é a ponta do dedo indicador
+                // Invertemos X (1 - x) porque a câmera frontal é espelhada para o usuário
+                handPos.x = (1 - landmarks[8].x) * canvasElement.width;
+                handPos.y = landmarks[8].y * canvasElement.height;
+                handPos.active = true;
+
+                // Detecta se a mão está "perto" do centro do canvas para revelar as fotos
+                let distCentroX = handPos.x - canvasElement.width / 2;
+                let distCentroY = handPos.y - canvasElement.height / 2;
+                let distCentroMao = Math.sqrt(distCentroX * distCentroX + distCentroY * distCentroY);
+                
+                // Se a mão estiver dentro de um certo raio do centro, as fotos aparecem
+                const raioAtivacaoFotos = Math.min(canvasElement.width, canvasElement.height) * 0.3;
+                if (distCentroMao < raioAtivacaoFotos) {
+                    fotos.forEach(foto => {
+                        foto.visible = true;
+                        foto.targetOpacity = 1; // Torna as fotos visíveis
+                    });
+                } else {
+                    fotos.forEach(foto => {
+                        foto.targetOpacity = 0; // Esconde as fotos
+                    });
+                }
+
+            } else {
+                handPos.active = false;
+                // Quando a mão não está ativa, esconde as fotos
+                fotos.forEach(foto => {
+                    foto.targetOpacity = 0;
+                });
+            }
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7, // Ajuste para melhor detecção
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640, // Largura padrão da câmera
+            height: 480 // Altura padrão da câmera
+        });
+        camera.start();
+
+        // --- Loop Principal de Animação ---
+        function animate() {
+            // Limpa o canvas apenas para os elementos que não são tratados pelo onResults
+            // (onResults já limpa o canvas)
+            
+            particulasArvore.forEach(p => {
+                p.update();
+                p.draw();
+            });
+
+            fotos.forEach(f => {
+                f.update();
+                f.draw();
+            });
+
+            requestAnimationFrame(animate);
+        }
+
+        // --- Início do Programa ---
+        gerarPosicoesArvore();
+        carregarImagens(); // Inicia o carregamento das imagens e depois a animação
+        
+    </script>
+</body>
+</html>
